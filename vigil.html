@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<!--
+  VIGIL  ::  Field Instrument 028
+  A receive-only scanner console. Locates public-safety radio systems near a
+  point and plots them on a map. Selecting a station opens its live call feed,
+  pulled from the OpenMHz public archive, so you can listen in and read the
+  available metadata for each transmission.
+
+  Conventions: single file, no build step, no server of its own. Map tiles,
+  fonts, and the Leaflet library load from public CDNs. All radio data comes
+  from the OpenMHz public API.
+
+  License: GPL-3.0
+
+  This program is free software: you can redistribute it and/or modify it under
+  the terms of the GNU General Public License as published by the Free Software
+  Foundation, either version 3 of the License, or (at your option) any later
+  version. This program is distributed in the hope that it will be useful, but
+  WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+  FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
+  details. You should have received a copy of the GNU General Public License
+  along with this program. If not, see the GNU website.
+
+  Note on data: radio transmissions do not carry GPS. Pins mark the location of
+  a radio SYSTEM (an agency or county cluster), not an individual call. Coverage
+  is volunteer-driven and encrypted talkgroups will not appear.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>VIGIL :: Field Instrument 028</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@300;400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+
+<style>
+  :root {
+    --bg: #0a0c0d;
+    --panel: #121617;
+    --panel-2: #171c1e;
+    --edge: #2a3336;
+    --edge-hi: #3a474b;
+    --ink: #c7d2cc;
+    --ink-dim: #7e8c88;
+    --amber: #ffb347;
+    --amber-soft: #d89236;
+    --phos: #5ce6a5;
+    --phos-dim: #2f7a58;
+    --red: #ff5a47;
+    --blue: #6fb8ff;
+    --shadow: 0 2px 0 #000, 0 10px 26px rgba(0,0,0,0.55);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+
+  body {
+    background:
+      radial-gradient(120% 80% at 50% -10%, #14191b 0%, var(--bg) 60%) fixed,
+      var(--bg);
+    color: var(--ink);
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* faint scanline veil for the console feel */
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(255,255,255,0.018) 0px,
+      rgba(255,255,255,0.018) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    z-index: 9999;
+    mix-blend-mode: overlay;
+  }
+
+  .label {
+    font-family: "Oswald", sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+    font-weight: 500;
+  }
+
+  /* ---- shell ---- */
+  .shell {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    height: 100%;
+    width: 100%;
+  }
+
+  header.bar {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 10px 18px;
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border-bottom: 1px solid var(--edge);
+    box-shadow: var(--shadow);
+    z-index: 500;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand .mark {
+    font-family: "Oswald", sans-serif;
+    font-weight: 600;
+    font-size: 26px;
+    letter-spacing: 0.28em;
+    color: var(--amber);
+    text-shadow: 0 0 12px rgba(255,179,71,0.35);
+  }
+  .brand .idx {
+    font-size: 11px;
+    color: var(--ink-dim);
+    letter-spacing: 0.2em;
+  }
+  .brand .tag {
+    font-size: 11px;
+    color: var(--phos);
+    letter-spacing: 0.12em;
+    opacity: 0.85;
+  }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    background: #0c0f10;
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .field span.lab {
+    font-family: "Oswald", sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    font-size: 10px;
+    color: var(--ink-dim);
+    padding: 0 8px;
+    border-right: 1px solid var(--edge);
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+  }
+  input[type="text"], select {
+    background: transparent;
+    border: 0;
+    color: var(--ink);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 13px;
+    padding: 7px 9px;
+    outline: none;
+  }
+  input[type="text"] { width: 120px; letter-spacing: 0.08em; }
+  select { cursor: pointer; }
+  select option { background: #0c0f10; }
+
+  button.btn {
+    font-family: "Oswald", sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    font-size: 11px;
+    color: var(--ink);
+    background: linear-gradient(180deg, #1c2326, #141a1c);
+    border: 1px solid var(--edge-hi);
+    border-radius: 3px;
+    padding: 8px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+    white-space: nowrap;
+  }
+  button.btn:hover { border-color: var(--amber-soft); color: var(--amber); }
+  button.btn:active { transform: translateY(1px); }
+  button.btn.go { color: var(--bg); background: linear-gradient(180deg, var(--amber), var(--amber-soft)); border-color: var(--amber-soft); font-weight: 600; }
+  button.btn.go:hover { color: var(--bg); filter: brightness(1.08); }
+
+  /* ---- body grid ---- */
+  .stage {
+    display: grid;
+    grid-template-columns: 1fr 372px;
+    min-height: 0;
+  }
+  #map {
+    width: 100%;
+    height: 100%;
+    background: #0a0c0d;
+  }
+
+  aside.panel {
+    border-left: 1px solid var(--edge);
+    background: linear-gradient(180deg, var(--panel), #0e1213);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .panel-head {
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--edge);
+    background: var(--panel-2);
+  }
+  .panel-head .sys-name {
+    font-family: "Oswald", sans-serif;
+    font-weight: 500;
+    font-size: 18px;
+    letter-spacing: 0.05em;
+    color: var(--ink);
+    line-height: 1.2;
+  }
+  .panel-head .sys-meta {
+    font-size: 11px;
+    color: var(--ink-dim);
+    margin-top: 4px;
+    letter-spacing: 0.04em;
+  }
+  .panel-head .sys-meta b { color: var(--phos); font-weight: 500; }
+
+  .feed-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--edge);
+    font-size: 11px;
+    color: var(--ink-dim);
+    letter-spacing: 0.06em;
+    background: #0c1011;
+  }
+  .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--phos-dim);
+    box-shadow: 0 0 0 0 rgba(92,230,165,0.5);
+  }
+  .dot.live { background: var(--phos); animation: pulse 1.6s infinite; }
+  .dot.idle { background: var(--ink-dim); }
+  .dot.off { background: #444; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(92,230,165,0.45); }
+    70% { box-shadow: 0 0 0 8px rgba(92,230,165,0); }
+    100% { box-shadow: 0 0 0 0 rgba(92,230,165,0); }
+  }
+
+  .feed {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 0 10px;
+    min-height: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--edge-hi) transparent;
+  }
+  .feed::-webkit-scrollbar { width: 9px; }
+  .feed::-webkit-scrollbar-thumb { background: var(--edge-hi); border-radius: 5px; }
+
+  .call {
+    display: grid;
+    grid-template-columns: 44px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    border-bottom: 1px solid rgba(42,51,54,0.55);
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .call:hover { background: rgba(255,179,71,0.06); }
+  .call.playing { background: rgba(92,230,165,0.10); }
+  .call.fresh { animation: flash 1.4s ease-out 1; }
+  @keyframes flash { 0% { background: rgba(255,179,71,0.22); } 100% { background: transparent; } }
+
+  .play-btn {
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--edge-hi);
+    background: #0c0f10;
+    color: var(--amber);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    font-size: 13px;
+    transition: border-color 0.12s, color 0.12s;
+  }
+  .play-btn:hover { border-color: var(--amber); }
+  .call.playing .play-btn { color: var(--phos); border-color: var(--phos); }
+
+  .call .tg {
+    font-family: "Oswald", sans-serif;
+    font-size: 14px;
+    letter-spacing: 0.03em;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call .sub {
+    font-size: 10.5px;
+    color: var(--ink-dim);
+    letter-spacing: 0.04em;
+    margin-top: 1px;
+  }
+  .call .when {
+    text-align: right;
+    font-size: 11px;
+    color: var(--phos);
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  .call .dur { font-size: 10px; color: var(--ink-dim); }
+
+  .empty {
+    padding: 26px 18px;
+    color: var(--ink-dim);
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.7;
+    letter-spacing: 0.04em;
+  }
+  .empty .big {
+    font-family: "Oswald", sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.2em;
+    color: var(--ink);
+    font-size: 13px;
+    display: block;
+    margin-bottom: 8px;
+  }
+
+  /* now playing strip */
+  .nowplay {
+    border-top: 1px solid var(--edge);
+    background: #0c1011;
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+  }
+  .nowplay .np-label {
+    font-family: "Oswald", sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.16em;
+    font-size: 9px;
+    color: var(--phos);
+  }
+  .nowplay .np-title {
+    font-size: 11.5px;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+  .nowplay.empty-state .np-title { color: var(--ink-dim); }
+  .eq { display: flex; gap: 2px; align-items: flex-end; height: 16px; }
+  .eq span { width: 3px; background: var(--phos); height: 4px; border-radius: 1px; }
+  .eq.on span { animation: bounce 0.9s infinite ease-in-out; }
+  .eq span:nth-child(2){ animation-delay: 0.15s; }
+  .eq span:nth-child(3){ animation-delay: 0.3s; }
+  .eq span:nth-child(4){ animation-delay: 0.45s; }
+  @keyframes bounce { 0%,100% { height: 4px; } 50% { height: 15px; } }
+
+  /* ---- footer ---- */
+  footer.bar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 7px 16px;
+    background: linear-gradient(180deg, var(--panel), var(--panel-2));
+    border-top: 1px solid var(--edge);
+    font-size: 10.5px;
+    color: var(--ink-dim);
+    letter-spacing: 0.06em;
+    flex-wrap: wrap;
+  }
+  footer .legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  footer .leg { display: flex; align-items: center; gap: 6px; }
+  footer .swatch { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  footer .right { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+  footer a { color: var(--ink-dim); text-decoration: none; border-bottom: 1px dotted var(--edge-hi); }
+  footer a:hover { color: var(--amber); }
+
+  /* readout chip in header */
+  .readout {
+    font-size: 10.5px;
+    color: var(--ink-dim);
+    letter-spacing: 0.06em;
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+    padding: 6px 10px;
+    background: #0c0f10;
+    white-space: nowrap;
+  }
+  .readout b { color: var(--phos); font-weight: 500; }
+
+  /* leaflet pin */
+  .vigil-pin {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ffd27a, var(--amber-soft));
+    border: 1.5px solid #1a1d1e;
+    box-shadow: 0 0 0 2px rgba(255,179,71,0.25), 0 0 10px rgba(255,179,71,0.45);
+  }
+  .vigil-pin.active {
+    background: radial-gradient(circle at 35% 35%, #b6ffd9, var(--phos-dim));
+    box-shadow: 0 0 0 2px rgba(92,230,165,0.3), 0 0 12px rgba(92,230,165,0.6);
+    animation: pinpulse 1.8s infinite;
+  }
+  .vigil-pin.selected { transform: scale(1.35); border-color: var(--phos); }
+  @keyframes pinpulse {
+    0% { box-shadow: 0 0 0 2px rgba(92,230,165,0.4), 0 0 0 0 rgba(92,230,165,0.5); }
+    70% { box-shadow: 0 0 0 2px rgba(92,230,165,0.2), 0 0 0 12px rgba(92,230,165,0); }
+    100% { box-shadow: 0 0 0 2px rgba(92,230,165,0.2), 0 0 0 0 rgba(92,230,165,0); }
+  }
+  .you-pin {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--blue);
+    border: 2px solid #0a0c0d;
+    box-shadow: 0 0 0 3px rgba(111,184,255,0.25), 0 0 10px rgba(111,184,255,0.6);
+  }
+
+  .leaflet-popup-content-wrapper {
+    background: var(--panel-2);
+    color: var(--ink);
+    border: 1px solid var(--edge-hi);
+    border-radius: 4px;
+    font-family: "IBM Plex Mono", monospace;
+  }
+  .leaflet-popup-tip { background: var(--panel-2); border: 1px solid var(--edge-hi); }
+  .leaflet-popup-content { margin: 10px 12px; font-size: 12px; }
+  .leaflet-popup-content .pp-name { font-family: "Oswald", sans-serif; font-size: 14px; letter-spacing: 0.04em; color: var(--amber); margin-bottom: 2px; }
+  .leaflet-popup-content .pp-meta { color: var(--ink-dim); font-size: 10.5px; }
+  .leaflet-popup-content button {
+    margin-top: 8px;
+    font-family: "Oswald", sans-serif; text-transform: uppercase; letter-spacing: 0.12em;
+    font-size: 10px; color: var(--bg);
+    background: var(--amber); border: 0; border-radius: 3px; padding: 6px 10px; cursor: pointer;
+  }
+  .leaflet-container { background: #0a0c0d; }
+  .leaflet-control-attribution { background: rgba(10,12,13,0.7) !important; color: #6b7773 !important; }
+  .leaflet-control-attribution a { color: #8fa39d !important; }
+  .leaflet-bar a { background: #141a1c; color: var(--ink); border-color: var(--edge); }
+  .leaflet-bar a:hover { background: #1c2326; color: var(--amber); }
+
+  /* toast */
+  #toast {
+    position: fixed;
+    left: 50%; bottom: 64px; transform: translateX(-50%);
+    background: var(--panel-2);
+    border: 1px solid var(--edge-hi);
+    color: var(--ink);
+    padding: 10px 16px;
+    border-radius: 4px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s, transform 0.25s;
+    z-index: 10000;
+    max-width: 80vw;
+    text-align: center;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(-6px); }
+  #toast.err { border-color: var(--red); color: #ffd7d0; }
+
+  @media (max-width: 820px) {
+    .stage { grid-template-columns: 1fr; grid-template-rows: 46vh 1fr; }
+    aside.panel { border-left: 0; border-top: 1px solid var(--edge); }
+    .controls { width: 100%; margin-left: 0; }
+    .brand .tag { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header class="bar">
+    <div class="brand">
+      <span class="mark">VIGIL</span>
+      <span class="idx">FI&middot;028</span>
+      <span class="tag label">Receive-only scanner console</span>
+    </div>
+
+    <div class="controls">
+      <div class="field">
+        <span class="lab">Zip</span>
+        <input id="zip" type="text" inputmode="numeric" maxlength="5" placeholder="21502" autocomplete="postal-code" />
+      </div>
+      <button id="locate" class="btn go">Locate</button>
+      <button id="gps" class="btn">Use GPS</button>
+      <div class="field">
+        <span class="lab">Radius</span>
+        <select id="radius">
+          <option value="40">40 mi</option>
+          <option value="75" selected>75 mi</option>
+          <option value="150">150 mi</option>
+          <option value="300">300 mi</option>
+          <option value="99999">Any</option>
+        </select>
+      </div>
+      <div id="readout" class="readout">STANDBY <b>--</b></div>
+    </div>
+  </header>
+
+  <div class="stage">
+    <div id="map"></div>
+
+    <aside class="panel">
+      <div class="panel-head">
+        <div id="sysName" class="sys-name">No station selected</div>
+        <div id="sysMeta" class="sys-meta">Enter a zip code or use GPS, then tap a pin on the map.</div>
+      </div>
+
+      <div class="feed-status">
+        <span id="feedDot" class="dot off"></span>
+        <span id="feedLabel" class="label" style="letter-spacing:0.12em;font-size:10px;">OFFLINE</span>
+        <span id="feedCount" style="margin-left:auto;"></span>
+      </div>
+
+      <div id="feed" class="feed">
+        <div class="empty">
+          <span class="big">Standing by</span>
+          Pins mark public-safety radio systems, not individual calls.
+          Select one to open its live feed.<br><br>
+          Audio and metadata are pulled from the OpenMHz public archive.
+          Encrypted talkgroups do not appear.
+        </div>
+      </div>
+
+      <div id="nowplay" class="nowplay empty-state">
+        <div class="eq" id="eq"><span></span><span></span><span></span><span></span></div>
+        <div class="np-label">On air</div>
+        <div class="np-title" id="npTitle">nothing playing</div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="bar">
+    <div class="legend">
+      <div class="leg"><span class="swatch" style="background:#d89236"></span> Station</div>
+      <div class="leg"><span class="swatch" style="background:#5ce6a5"></span> Recent activity</div>
+      <div class="leg"><span class="swatch" style="background:#6fb8ff"></span> You</div>
+    </div>
+    <div class="right">
+      <span>Data: OpenMHz</span>
+      <span>Geocode: Zippopotam / Nominatim</span>
+      <span>GPL-3.0</span>
+    </div>
+  </footer>
+</div>
+
+<div id="toast"></div>
+<audio id="audio" preload="none"></audio>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ==========================================================================
+   VIGIL :: Field Instrument 028
+   GPL-3.0. Receive-only. No data leaves the browser except API reads.
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  /* --------------------------------------------------------------------------
+     CONFIG
+     If a future OpenMHz schema change moves a field, adjust it here in one
+     place. Each entry is a list of candidate keys, tried in order.
+     -------------------------------------------------------------------------- */
+  var CONFIG = {
+    openmhz: "https://api.openmhz.com",
+    // Optional CORS proxy prefix. Leave blank unless the API blocks the browser.
+    // To route through your Cloudflare Worker, set for example:
+    //   proxy: "https://tight-feather-4fa0.mike-268.workers.dev/?url="
+    // The full target URL gets appended (encoded) to this prefix.
+    proxy: "",
+    proxyEncodes: true,           // true: encodeURIComponent the target before appending
+    zipApi: "https://api.zippopotam.us/us/",
+    nominatim: "https://nominatim.openstreetmap.org/search",
+    tileUrl: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    tileAttr: 'Tiles &copy; <a href="https://carto.com/">CARTO</a> &middot; &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxStations: 28,              // cap nearby stations to stay light on the API
+    activityWindowMin: 12,        // a station is "active" if a call landed this recently
+    pollMs: 6000,                 // live-poll interval for the selected station
+    lookbackMin: 45,             // first feed load pulls calls from this far back
+    geocodeGapMs: 1100           // spacing for Nominatim fallback (1 req/sec policy)
+  };
+
+  // Candidate field names. Edit if a live payload differs.
+  var FIELDMAP = {
+    sysShort:  ["shortName", "short_name", "id"],
+    sysName:   ["name", "displayName", "label"],
+    sysCounty: ["county", "countyName"],
+    sysState:  ["state", "st"],
+    sysLat:    ["lat", "latitude"],
+    sysLng:    ["lng", "lon", "long", "longitude"],
+    sysLoc:    ["location", "city", "place", "description"],
+    callId:    ["_id", "id"],
+    callTime:  ["time", "startTime", "start"],
+    callUrl:   ["url", "audioUrl", "m4a", "cdnUrl"],
+    callTg:    ["talkgroupNum", "talkgroup", "tgNum", "talkgroup_num"],
+    callTgTag: ["talkgroupTag", "tgTag", "tag"],
+    callTgName:["talkgroupName", "tgName", "alphaTag", "description"],
+    callLen:   ["len", "length", "duration"],
+    callSrc:   ["srcList", "sources", "src"],
+    callFile:  ["filename", "file"]
+  };
+
+  /* --------------------------------------------------------------------------
+     small helpers
+     -------------------------------------------------------------------------- */
+  var $ = function (id) { return document.getElementById(id); };
+
+  function pick(obj, keys) {
+    if (!obj) return undefined;
+    for (var i = 0; i < keys.length; i++) {
+      if (obj[keys[i]] !== undefined && obj[keys[i]] !== null && obj[keys[i]] !== "") {
+        return obj[keys[i]];
+      }
+    }
+    return undefined;
+  }
+
+  function wrap(url) {
+    if (!CONFIG.proxy) return url;
+    // Only OpenMHz API reads go through the proxy. Zippopotam and Nominatim
+    // send permissive CORS already, and audio playback is not CORS-gated, so
+    // those go direct and never consume worker bandwidth.
+    if (url.indexOf(CONFIG.openmhz) !== 0) return url;
+    return CONFIG.proxy + (CONFIG.proxyEncodes ? encodeURIComponent(url) : url);
+  }
+
+  function getJSON(url) {
+    return fetch(wrap(url), { headers: { "Accept": "application/json" } })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      });
+  }
+
+  function haversine(a, b, c, d) {
+    // miles between (a,b) and (c,d)
+    var R = 3958.8, toRad = Math.PI / 180;
+    var dLat = (c - a) * toRad, dLon = (d - b) * toRad;
+    var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(a * toRad) * Math.cos(c * toRad) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+  }
+
+  function fmtClock(d) {
+    var h = d.getHours(), m = d.getMinutes(), s = d.getSeconds();
+    var ap = h >= 12 ? "PM" : "AM";
+    h = h % 12; if (h === 0) h = 12;
+    var pad = function (n) { return n < 10 ? "0" + n : "" + n; };
+    return h + ":" + pad(m) + ":" + pad(s) + " " + ap;
+  }
+
+  function ago(ms) {
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return s + "s ago";
+    var m = Math.round(s / 60);
+    if (m < 60) return m + "m ago";
+    var h = Math.round(m / 60);
+    return h + "h ago";
+  }
+
+  var toastTimer = null;
+  function toast(msg, isErr) {
+    var t = $("toast");
+    t.textContent = msg;
+    t.className = isErr ? "show err" : "show";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = isErr ? "err" : ""; }, 3600);
+  }
+
+  function setReadout(text, val) {
+    $("readout").innerHTML = text + " <b>" + (val == null ? "--" : val) + "</b>";
+  }
+
+  /* --------------------------------------------------------------------------
+     state
+     -------------------------------------------------------------------------- */
+  var map, youMarker, tileLayer;
+  var stations = [];          // {raw, short, name, lat, lng, marker, lastCall, active}
+  var allSystems = null;      // cached /systems payload
+  var selected = null;        // current station object
+  var pollTimer = null;
+  var seenCallIds = {};       // for the selected station, to flag fresh calls
+  var firstLoadForStation = true;
+  var audio = $("audio");
+  var playingId = null;
+  var geocodeQueue = [];
+  var geocodeBusy = false;
+
+  /* --------------------------------------------------------------------------
+     map setup
+     -------------------------------------------------------------------------- */
+  function initMap() {
+    map = L.map("map", { zoomControl: true, attributionControl: true, worldCopyJump: true })
+            .setView([39.65, -78.76], 7); // Mountain Maryland-ish default view
+    tileLayer = L.tileLayer(CONFIG.tileUrl, {
+      attribution: CONFIG.tileAttr, maxZoom: 18, subdomains: "abcd"
+    }).addTo(map);
+  }
+
+  function youIcon() {
+    return L.divIcon({ className: "", html: '<div class="you-pin"></div>', iconSize: [14, 14], iconAnchor: [7, 7] });
+  }
+  function stationIcon(active, sel) {
+    var cls = "vigil-pin" + (active ? " active" : "") + (sel ? " selected" : "");
+    return L.divIcon({ className: "", html: '<div class="' + cls + '"></div>', iconSize: [16, 16], iconAnchor: [8, 8] });
+  }
+
+  /* --------------------------------------------------------------------------
+     locate flow
+     -------------------------------------------------------------------------- */
+  function locateByZip() {
+    var z = ($("zip").value || "").trim();
+    if (!/^\d{5}$/.test(z)) { toast("Enter a five digit US zip code", true); return; }
+    setReadout("LOOKUP", z);
+    getJSON(CONFIG.zipApi + z)
+      .then(function (data) {
+        var p = (data.places && data.places[0]) || null;
+        if (!p) throw new Error("no place");
+        var lat = parseFloat(p.latitude), lng = parseFloat(p.longitude);
+        var label = (p["place name"] || "") + ", " + (p["state abbreviation"] || data["country abbreviation"] || "");
+        onLocated(lat, lng, label);
+      })
+      .catch(function () { toast("Could not resolve that zip code", true); setReadout("STANDBY", "--"); });
+  }
+
+  function locateByGPS() {
+    if (!navigator.geolocation) { toast("Geolocation is not available", true); return; }
+    setReadout("GPS", "fix...");
+    navigator.geolocation.getCurrentPosition(
+      function (pos) { onLocated(pos.coords.latitude, pos.coords.longitude, "your position"); },
+      function () { toast("Location permission denied or unavailable", true); setReadout("STANDBY", "--"); },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }
+
+  function onLocated(lat, lng, label) {
+    map.setView([lat, lng], 9);
+    if (youMarker) map.removeLayer(youMarker);
+    youMarker = L.marker([lat, lng], { icon: youIcon(), zIndexOffset: 1000 })
+                 .addTo(map).bindPopup("You: " + label);
+    setReadout("ORIGIN", lat.toFixed(2) + ", " + lng.toFixed(2));
+    loadStations(lat, lng);
+  }
+
+  /* --------------------------------------------------------------------------
+     stations
+     -------------------------------------------------------------------------- */
+  function ensureSystems() {
+    if (allSystems) return Promise.resolve(allSystems);
+    setReadout("FETCH", "systems");
+    return getJSON(CONFIG.openmhz + "/systems").then(function (data) {
+      // payload may be an array or { systems: [...] }
+      var arr = Array.isArray(data) ? data : (data.systems || data.result || []);
+      allSystems = arr;
+      return arr;
+    });
+  }
+
+  function coordsOf(sys) {
+    var lat = pick(sys, FIELDMAP.sysLat);
+    var lng = pick(sys, FIELDMAP.sysLng);
+    if (lat != null && lng != null) return [parseFloat(lat), parseFloat(lng)];
+    // some payloads nest a GeoJSON-ish location: { coordinates: [lng, lat] }
+    var loc = sys.location || sys.geo || sys.coordinates;
+    if (loc && loc.coordinates && loc.coordinates.length === 2) {
+      return [parseFloat(loc.coordinates[1]), parseFloat(loc.coordinates[0])];
+    }
+    return null;
+  }
+
+  function loadStations(lat, lng) {
+    clearStations();
+    ensureSystems().then(function (arr) {
+      var radius = parseFloat($("radius").value);
+      var withCoords = [];
+      var needsGeocode = [];
+
+      arr.forEach(function (sys) {
+        var c = coordsOf(sys);
+        var rec = {
+          raw: sys,
+          short: pick(sys, FIELDMAP.sysShort),
+          name: pick(sys, FIELDMAP.sysName) || pick(sys, FIELDMAP.sysShort) || "Unknown system",
+          county: pick(sys, FIELDMAP.sysCounty),
+          state: pick(sys, FIELDMAP.sysState),
+          loc: pick(sys, FIELDMAP.sysLoc),
+          lat: c ? c[0] : null,
+          lng: c ? c[1] : null
+        };
+        if (c) withCoords.push(rec); else needsGeocode.push(rec);
+      });
+
+      // rank the ones we can place now
+      placeAndRank(withCoords, lat, lng, radius);
+
+      // if coverage is thin, geocode a handful by county/state as a fallback
+      if (countNearby(lat, lng, radius) < 6 && needsGeocode.length) {
+        toast("Geocoding stations without coordinates, this is slow");
+        queueGeocode(needsGeocode.slice(0, 40), lat, lng, radius);
+      }
+    }).catch(function (e) {
+      toast("Could not reach the OpenMHz systems list. Try a proxy in CONFIG.", true);
+      setReadout("ERROR", "systems");
+    });
+  }
+
+  function countNearby(lat, lng, radius) {
+    return stations.filter(function (s) {
+      return s.lat != null && haversine(lat, lng, s.lat, s.lng) <= radius;
+    }).length;
+  }
+
+  function placeAndRank(recs, lat, lng, radius) {
+    recs.forEach(function (r) {
+      if (r.lat == null) return;
+      r.dist = haversine(lat, lng, r.lat, r.lng);
+    });
+    var near = recs.filter(function (r) { return r.lat != null && r.dist <= radius; })
+                   .sort(function (a, b) { return a.dist - b.dist; })
+                   .slice(0, CONFIG.maxStations);
+
+    near.forEach(addStation);
+    setReadout("STATIONS", near.length);
+
+    if (!near.length) {
+      $("sysName").textContent = "No stations in range";
+      $("sysMeta").textContent = "OpenMHz coverage is volunteer-driven. Widen the radius, or there may be no contributed system here.";
+      return;
+    }
+    // probe recent activity for each, lightly, to color the pins
+    near.forEach(probeActivity);
+    // fit the map to the cluster plus origin
+    var pts = near.map(function (r) { return [r.lat, r.lng]; });
+    pts.push([lat, lng]);
+    try { map.fitBounds(L.latLngBounds(pts).pad(0.18)); } catch (e) {}
+  }
+
+  function addStation(rec) {
+    rec.active = false;
+    rec.lastCall = null;
+    rec.marker = L.marker([rec.lat, rec.lng], { icon: stationIcon(false, false) }).addTo(map);
+    var meta = [];
+    if (rec.loc) meta.push(rec.loc);
+    if (rec.county) meta.push(rec.county + (rec.state ? ", " + rec.state : ""));
+    else if (rec.state) meta.push(rec.state);
+    if (rec.dist != null) meta.push(rec.dist.toFixed(0) + " mi");
+    var popup = '<div class="pp-name">' + esc(rec.name) + '</div>' +
+                '<div class="pp-meta">' + esc(meta.join("  &middot;  ")) + '</div>' +
+                '<button data-open="' + esc(rec.short) + '">Open feed</button>';
+    rec.marker.bindPopup(popup);
+    rec.marker.on("click", function () { selectStation(rec); });
+    stations.push(rec);
+  }
+
+  function probeActivity(rec) {
+    if (!rec.short) return;
+    var since = Date.now() - CONFIG.activityWindowMin * 60000;
+    fetchCalls(rec.short, since)
+      .then(function (calls) {
+        if (calls.length) {
+          var newest = calls[calls.length - 1];
+          rec.lastCall = callTime(newest);
+          rec.active = (Date.now() - rec.lastCall) <= CONFIG.activityWindowMin * 60000;
+          refreshIcon(rec);
+        }
+      })
+      .catch(function () { /* quiet, probing is best-effort */ });
+  }
+
+  function refreshIcon(rec) {
+    if (!rec.marker) return;
+    rec.marker.setIcon(stationIcon(rec.active, selected === rec));
+  }
+
+  function clearStations() {
+    stations.forEach(function (s) { if (s.marker) map.removeLayer(s.marker); });
+    stations = [];
+  }
+
+  /* --------------------------------------------------------------------------
+     Nominatim fallback geocoding (gentle, cached)
+     -------------------------------------------------------------------------- */
+  function cacheKey(rec) { return "vigil_geo_" + (rec.short || rec.name); }
+
+  function queueGeocode(recs, lat, lng, radius) {
+    recs.forEach(function (r) {
+      var cached = null;
+      try { cached = JSON.parse(localStorage.getItem(cacheKey(r))); } catch (e) {}
+      if (cached && cached.lat != null) {
+        r.lat = cached.lat; r.lng = cached.lng;
+      } else {
+        geocodeQueue.push(r);
+      }
+    });
+    // place any that were cached
+    var nowPlaceable = recs.filter(function (r) { return r.lat != null; });
+    if (nowPlaceable.length) placeAndRank(stationsMerge(nowPlaceable), lat, lng, radius);
+    pumpGeocode(lat, lng, radius);
+  }
+
+  function stationsMerge(extra) {
+    // return current placed recs plus new ones, de-duplicated by short
+    var seen = {};
+    var out = [];
+    stations.forEach(function (s) { seen[s.short] = true; out.push(s); });
+    extra.forEach(function (r) { if (!seen[r.short]) out.push(r); });
+    return out;
+  }
+
+  function pumpGeocode(lat, lng, radius) {
+    if (geocodeBusy) return;
+    var r = geocodeQueue.shift();
+    if (!r) return;
+    geocodeBusy = true;
+    var q = [r.county ? r.county + " County" : null, r.state, "USA"]
+              .filter(Boolean).join(", ") || r.name;
+    var url = CONFIG.nominatim + "?format=json&limit=1&q=" + encodeURIComponent(q);
+    getJSON(url).then(function (res) {
+      if (res && res[0]) {
+        r.lat = parseFloat(res[0].lat); r.lng = parseFloat(res[0].lon);
+        try { localStorage.setItem(cacheKey(r), JSON.stringify({ lat: r.lat, lng: r.lng })); } catch (e) {}
+        if (haversine(lat, lng, r.lat, r.lng) <= radius && stations.length < CONFIG.maxStations) {
+          r.dist = haversine(lat, lng, r.lat, r.lng);
+          addStation(r); probeActivity(r);
+          setReadout("STATIONS", stations.length);
+        }
+      }
+    }).catch(function () {}).then(function () {
+      geocodeBusy = false;
+      setTimeout(function () { pumpGeocode(lat, lng, radius); }, CONFIG.geocodeGapMs);
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+     calls / feed
+     -------------------------------------------------------------------------- */
+  function callTime(c) {
+    var t = pick(c, FIELDMAP.callTime);
+    if (t == null) return Date.now();
+    if (typeof t === "number") return t < 2e12 ? t : t; // already ms
+    var p = Date.parse(t);
+    return isNaN(p) ? Date.now() : p;
+  }
+
+  function callUrl(c, short) {
+    var u = pick(c, FIELDMAP.callUrl);
+    if (u) return u;
+    var f = pick(c, FIELDMAP.callFile);
+    if (f && short) return CONFIG.openmhz + "/" + short + "/" + f; // best-effort fallback
+    return null;
+  }
+
+  function fetchCalls(short, sinceMs) {
+    // OpenMHz: /{system}/calls/newer?time={ms}. The time value is unix ms.
+    var url = CONFIG.openmhz + "/" + encodeURIComponent(short) + "/calls/newer?time=" + Math.floor(sinceMs);
+    return getJSON(url).then(function (data) {
+      var arr = Array.isArray(data) ? data : (data.calls || data.result || []);
+      // sort oldest to newest
+      arr.sort(function (a, b) { return callTime(a) - callTime(b); });
+      return arr;
+    });
+  }
+
+  function selectStation(rec) {
+    if (selected) refreshIcon(selected);
+    selected = rec;
+    refreshIcon(rec);
+    seenCallIds = {};
+    firstLoadForStation = true;
+    if (rec.marker) rec.marker.closePopup();
+    map.panTo([rec.lat, rec.lng]);
+
+    var meta = [];
+    if (rec.loc) meta.push(esc(rec.loc));
+    if (rec.county) meta.push(esc(rec.county) + (rec.state ? ", " + esc(rec.state) : ""));
+    else if (rec.state) meta.push(esc(rec.state));
+    if (rec.dist != null) meta.push("<b>" + rec.dist.toFixed(0) + " mi</b>");
+    meta.push("sys <b>" + esc(rec.short || "?") + "</b>");
+
+    $("sysName").textContent = rec.name;
+    $("sysMeta").innerHTML = meta.join("  &middot;  ");
+    $("feed").innerHTML = '<div class="empty"><span class="big">Tuning in</span>Loading recent transmissions...</div>';
+    setFeedStatus("live", "MONITORING");
+
+    stopPolling();
+    pollOnce();
+    pollTimer = setInterval(pollOnce, CONFIG.pollMs);
+  }
+
+  function pollOnce() {
+    if (!selected || !selected.short) return;
+    var since = firstLoadForStation
+      ? Date.now() - CONFIG.lookbackMin * 60000
+      : (selected.lastCall ? selected.lastCall + 1 : Date.now() - 60000);
+
+    fetchCalls(selected.short, since).then(function (calls) {
+      if (calls.length) {
+        selected.lastCall = callTime(calls[calls.length - 1]);
+        selected.active = (Date.now() - selected.lastCall) <= CONFIG.activityWindowMin * 60000;
+        refreshIcon(selected);
+      }
+      renderCalls(calls);
+      firstLoadForStation = false;
+    }).catch(function () {
+      setFeedStatus("idle", "FEED ERROR");
+    });
+  }
+
+  function renderCalls(calls) {
+    var feed = $("feed");
+    if (firstLoadForStation) feed.innerHTML = "";
+
+    if (firstLoadForStation && !calls.length) {
+      feed.innerHTML = '<div class="empty"><span class="big">Quiet</span>' +
+        'No transmissions in the last ' + CONFIG.lookbackMin + ' minutes. ' +
+        'Staying on watch. New calls will appear here as they land.</div>';
+    }
+
+    calls.forEach(function (c) {
+      var id = pick(c, FIELDMAP.callId) || (callTime(c) + "_" + (pick(c, FIELDMAP.callTg) || ""));
+      if (seenCallIds[id]) return;
+      seenCallIds[id] = true;
+
+      var t = callTime(c);
+      var tg = pick(c, FIELDMAP.callTgName) || pick(c, FIELDMAP.callTgTag);
+      var tgNum = pick(c, FIELDMAP.callTg);
+      var title = tg ? tg : (tgNum != null ? "Talkgroup " + tgNum : "Transmission");
+      var len = pick(c, FIELDMAP.callLen);
+      var src = pick(c, FIELDMAP.callSrc);
+      var srcCount = Array.isArray(src) ? src.length : null;
+      var url = callUrl(c, selected.short);
+
+      var sub = [];
+      if (tg && tgNum != null) sub.push("TG " + tgNum);
+      if (srcCount) sub.push(srcCount + (srcCount === 1 ? " unit" : " units"));
+      if (len != null) sub.push(Math.round(len) + "s");
+
+      var row = document.createElement("div");
+      row.className = "call fresh";
+      row.setAttribute("data-id", id);
+      if (url) row.setAttribute("data-url", url);
+      row.setAttribute("data-title", title);
+      row.innerHTML =
+        '<div class="play-btn">&#9654;</div>' +
+        '<div><div class="tg">' + esc(title) + '</div>' +
+        '<div class="sub">' + esc(sub.join("  &middot;  ")) + '</div></div>' +
+        '<div class="when">' + fmtClock(new Date(t)) +
+        '<div class="dur">' + ago(t) + '</div></div>';
+
+      row.addEventListener("click", function () {
+        if (!url) { toast("No audio link on this call", true); return; }
+        playCall(url, title, row);
+      });
+
+      // newest on top
+      if (feed.firstChild && feed.firstChild.className !== "empty") {
+        feed.insertBefore(row, feed.firstChild);
+      } else {
+        if (feed.firstChild && feed.firstChild.className === "empty") feed.innerHTML = "";
+        feed.appendChild(row);
+      }
+    });
+
+    // remove the fresh flash after it plays
+    setTimeout(function () {
+      var fresh = feed.querySelectorAll(".call.fresh");
+      for (var i = 0; i < fresh.length; i++) fresh[i].classList.remove("fresh");
+    }, 1600);
+
+    var n = feed.querySelectorAll(".call").length;
+    $("feedCount").textContent = n ? n + " logged" : "";
+    if (!firstLoadForStation && calls.length) setFeedStatus("live", "MONITORING");
+  }
+
+  function setFeedStatus(state, label) {
+    var dot = $("feedDot");
+    dot.className = "dot " + (state === "live" ? "live" : state === "idle" ? "idle" : "off");
+    $("feedLabel").textContent = label;
+  }
+
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+  /* --------------------------------------------------------------------------
+     audio
+     -------------------------------------------------------------------------- */
+  function playCall(url, title, row) {
+    document.querySelectorAll(".call.playing").forEach(function (el) { el.classList.remove("playing"); });
+    if (row) row.classList.add("playing");
+    $("npTitle").textContent = title;
+    $("nowplay").classList.remove("empty-state");
+    $("eq").classList.add("on");
+    audio.src = url; // direct: media playback does not require CORS
+    audio.play().catch(function () {
+      toast("Audio failed to load. The clip may have aged out or be CORS-blocked.", true);
+      $("eq").classList.remove("on");
+    });
+  }
+
+  audio.addEventListener("ended", function () {
+    document.querySelectorAll(".call.playing").forEach(function (el) { el.classList.remove("playing"); });
+    $("eq").classList.remove("on");
+    $("npTitle").textContent = "nothing playing";
+    $("nowplay").classList.add("empty-state");
+  });
+
+  /* --------------------------------------------------------------------------
+     misc
+     -------------------------------------------------------------------------- */
+  function esc(s) {
+    if (s == null) return "";
+    return String(s).replace(/[&<>"']/g, function (ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
+    });
+  }
+
+  // popup "Open feed" button delegation
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute("data-open")) {
+      var sh = t.getAttribute("data-open");
+      var rec = stations.filter(function (s) { return s.short === sh; })[0];
+      if (rec) selectStation(rec);
+    }
+  });
+
+  // keep "ago" labels refreshing
+  setInterval(function () {
+    document.querySelectorAll(".call .dur").forEach(function (el) {
+      // no-op placeholder; full re-render handled on poll. Light touch only.
+    });
+  }, 30000);
+
+  /* --------------------------------------------------------------------------
+     wire up
+     -------------------------------------------------------------------------- */
+  function boot() {
+    initMap();
+    $("locate").addEventListener("click", locateByZip);
+    $("gps").addEventListener("click", locateByGPS);
+    $("zip").addEventListener("keydown", function (e) { if (e.key === "Enter") locateByZip(); });
+    $("radius").addEventListener("change", function () {
+      if (youMarker) {
+        var ll = youMarker.getLatLng();
+        loadStations(ll.lat, ll.lng);
+      }
+    });
+    setReadout("STANDBY", "--");
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
